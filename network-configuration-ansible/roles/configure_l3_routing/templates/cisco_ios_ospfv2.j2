@@ -1,8 +1,15 @@
 {# parse ospfv2 process data #}
+{#
+  NetBox compatibility:
+  - NetBox >= 4.7 returns Selection custom fields as {"value": ..., "label": ...};
+    older versions return the raw value. Values are normalised to the raw value below.
+  - NetBox >= 4.6.8 omits custom field keys that were never set, so every lookup
+    falls back to none with | default(none).
+#}
 {% if custom_fields.enable_ospfv2 and custom_fields.ospfv2_process_id is defined %}
 process_config:
   - process_id: {{ custom_fields.ospfv2_process_id }}
-{%  if custom_fields.ospfv2_router_id | length > 0 %}
+{%  if custom_fields.ospfv2_router_id | default('', true) | length > 0 %}
     router_id: {{ custom_fields.ospfv2_router_id }}
 {%  endif %}
 {%  if config_context[0].ospf_configuration is defined and config_context[0].ospf_configuration.log_adjacency_changes is defined %}
@@ -14,44 +21,33 @@ process_config:
 {# parse passive interfaces #}
 {% set ospf = namespace(passive_interfaces = [], enabled_interfaces = []) %}
 {%  for interface in interfaces %}
-{%    if interface.custom_fields.ospfv2_passive_interface is false %}
+{%    set cf = interface.custom_fields %}
+{#    normalise selection fields: dict (NetBox >= 4.7) -> raw value, otherwise as-is #}
+{%    set area = cf.ospfv2_area | default(none) %}
+{%    if area is mapping %}{% set area = area.value %}{% endif %}
+{%    set network_type = cf.ospfv2_network_type | default(none) %}
+{%    if network_type is mapping %}{% set network_type = network_type.value %}{% endif %}
+{%    if cf.ospfv2_passive_interface | default(none) is false %}
 {%      set ospf.passive_interfaces = ospf.passive_interfaces + [interface.name] %}
 {%    endif %}
 {# parse OSPF interfaces #}
-{%    if (interface.custom_fields.ospfv2_area is not none and interface.custom_fields.ospfv2_network_type is not none) %}
+{%    if area is not none %}
+{%      set address_family = {
+          'afi': 'ipv4',
+          'process': {
+            'id': custom_fields.ospfv2_process_id,
+            'area_id': area
+          }
+        } %}
+{%      if network_type is not none %}
+{%        set _ = address_family.update({'network': {network_type: 'true'}}) %}
+{%      endif %}
 {%      set ospf.enabled_interfaces = ospf.enabled_interfaces + [
           {
             'name': interface.name,
-            'address_family': [
-              {
-                'afi': 'ipv4',
-                'network': {
-                  interface.custom_fields.ospfv2_network_type: 'true'
-                },
-                'process': {
-                  'id': custom_fields.ospfv2_process_id,
-                  'area_id': interface.custom_fields.ospfv2_area
-                }
-              }
-            ]
+            'address_family': [address_family]
           }
-          ] %}
-{%    endif %}
-{%    if (interface.custom_fields.ospfv2_area is not none and interface.custom_fields.ospfv2_network_type is none) %}
-{%      set ospf.enabled_interfaces = ospf.enabled_interfaces + [
-          {
-            'name': interface.name,
-            'address_family': [
-              {
-                'afi': 'ipv4',
-                'process': {
-                  'id': custom_fields.ospfv2_process_id,
-                  'area_id': interface.custom_fields.ospfv2_area
-                }
-              }
-            ]
-          }
-          ] %}
+        ] %}
 {%    endif %}
 {%  endfor %}
 {%  if ospf.passive_interfaces | length > 0 %}
